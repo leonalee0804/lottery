@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>樂透號碼統計</title>
+<style>
+:root{--bg:#f6f3ec;--card:#fff;--ink:#1d1d1f;--sub:#5a5a60;--acc:#b3261e;--line:#d9d4c7;--ok:#1b5e20}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:22px/1.5 "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:32px;margin:6px 0}small,.note{color:var(--sub);font-size:18px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0;align-items:center}
+button{font:inherit;font-weight:700;padding:12px 20px;border-radius:14px;border:2px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;min-height:56px}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+button.def{border-style:dashed}
+.tabs button{font-size:26px;flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:14px 0}
+.card h2{margin:0 0 8px;font-size:26px}
+.picks{display:flex;flex-wrap:wrap;gap:14px}
+.ball{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;min-width:132px;padding:10px 8px;border:2px solid var(--line);border-radius:16px;background:#fff}
+.ball b{display:flex;width:64px;height:64px;border-radius:50%;background:var(--acc);color:#fff;align-items:center;justify-content:center;font-size:34px}
+.ball.pick{border-color:var(--acc);background:#fff4f2}
+.ball span{font-size:19px;color:var(--sub);margin-top:4px;text-align:center}
+.grid{display:flex;flex-wrap:wrap;gap:10px}
+details{font-size:19px;color:var(--sub)}
+.err{background:#fff0f0;border:2px solid var(--acc);padding:16px;border-radius:14px}
+</style></head><body><div class="wrap">
+<h1>🎯 樂透號碼統計</h1>
+<div class="note" id="upd">載入中…</div>
+<div class="row tabs" id="tabs"></div>
+<div class="card"><b>統計區間：</b>
+ <div class="row" id="ranges"></div>
+ <div class="row"><button id="setdef" class="def"></button></div></div>
+<div class="card"><b>排序方式：</b><div class="row" id="sorts"></div>
+ <details><summary id="sortdesc"></summary><div id="logic" style="margin-top:8px"></div></details></div>
+<div id="out"></div>
+<p class="note">統計僅供參考與心靈寄託，每期開獎皆為獨立事件，請量力而為。</p>
+</div>
+<script>
+const GAMES={
+ lotto649:{name:"大樂透",pool:49,pick:6,main:"號碼",sp:"特別號"},
+ super638:{name:"威力彩",pool:38,pick:6,main:"第一區",sp:"第二區",spPool:8},
+ daily539:{name:"今彩539",pool:39,pick:5,main:"號碼"}};
+const RANGES=[["三個月",90],["半年",182],["一年",365],["兩年",730],["三年",1095]];
+const SORTS=[["comp","綜合"],["gap","連續沒出現"],["rate","區間低出現率"]];
+const DESC={comp:"綜合＝連續未出現期數 60% ＋ 區間出現率偏低程度 40%（點開看算法）",
+ gap:"連續沒出現期數最多的排最前",rate:"所選區間內出現次數最少的排最前"};
+const LOGIC="每個號碼先算兩個指標：①連續未出現期數 G（越大越「冷」）；②區間出現率 R。把兩者各自轉成 0～1 分數：G 分數＝G ÷ 全部號碼中最大的 G；R 分數＝(最高出現率 − 該號出現率) ÷ (最高 − 最低)，出現越少分數越高。綜合分數＝0.6×G 分數＋0.4×R 分數。選 60:40 是因為『很久沒出』比『區間偏少』更貼近長輩常說的『該開了』的直覺。同分時，先比連續未出現期數，再比出現率。";
+const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
+let DATA,game=ls("game")||"lotto649",days=+(ls("days")||365),sort="comp";
+const defDays=+(ls("defDays")||365);if(!ls("days"))days=defDays;
+const $=id=>document.getElementById(id);
+
+function stats(rows,pool,pick,key){ // rows: 新→舊
+  const N=rows.length,res=[];
+  for(let n=1;n<=pool;n++){
+    let gap=N,cnt=0;
+    rows.forEach((r,i)=>{const hit=key==="s"?r.s===n:r.n.includes(n);if(hit){cnt++;if(gap===N)gap=i}});
+    res.push({n,gap,cnt,rate:N?cnt/N:0});
+  }
+  const mg=Math.max(...res.map(x=>x.gap),1),hi=Math.max(...res.map(x=>x.rate)),lo=Math.min(...res.map(x=>x.rate));
+  res.forEach(x=>{const g=x.gap/mg,r=hi>lo?(hi-x.rate)/(hi-lo):0;x.score=.6*g+.4*r});
+  const cmp={comp:(a,b)=>b.score-a.score||b.gap-a.gap||a.rate-b.rate,
+    gap:(a,b)=>b.gap-a.gap||a.rate-b.rate,rate:(a,b)=>a.rate-b.rate||b.gap-a.gap}[sort];
+  return res.sort(cmp);
+}
+const ball=(x,pk)=>`<div class="ball ${pk?"pick":""}"><b>${String(x.n).padStart(2,"0")}</b><span>${x.gap}期沒出現<br>出現率 ${(x.rate*100).toFixed(1)}%（${x.cnt}次）</span></div>`;
+
+function section(title,list,pickN){
+  return `<div class="card"><h2>${title}</h2>
+  <div class="note">推薦（排名最前 ${pickN} 個）</div>
+  <div class="picks">${list.slice(0,pickN).map(x=>ball(x,1)).join("")}</div>
+  <details><summary>看全部號碼排名</summary><div class="grid" style="margin-top:10px">${list.slice(pickN).map(x=>ball(x,0)).join("")}</div></details></div>`;
+}
+function render(){
+  const g=GAMES[game],all=DATA.games[game]||[];
+  const cut=new Date(Date.now()-days*864e5).toISOString().slice(0,10);
+  const rows=all.filter(r=>r.d>=cut);
+  $("tabs").innerHTML=Object.entries(GAMES).map(([k,v])=>`<button class="${k===game?"on":""}" onclick="game='${k}';ls('game',k);render()">${v.name}</button>`).join("");
+  $("ranges").innerHTML=RANGES.map(([t,d])=>`<button class="${d===days?"on":""}" onclick="days=${d};ls('days',${d});render()">${t}</button>`).join("");
+  const dn=RANGES.find(r=>r[1]===days)[0],dd=RANGES.find(r=>r[1]===defDays)[0];
+  $("setdef").textContent=days===defDays?`✔ 目前預設：${dn}`:`把「${dn}」設為預設（目前：${dd}）`;
+  $("setdef").onclick=()=>{ls("defDays",days);location.reload()};
+  $("sorts").innerHTML=SORTS.map(([k,t])=>`<button class="${k===sort?"on":""}" onclick="sort='${k}';render()">${t}</button>`).join("");
+  $("sortdesc").textContent=DESC[sort];$("logic").textContent=LOGIC;
+  if(!rows.length){$("out").innerHTML='<div class="err">這個區間沒有資料。</div>';return}
+  let html=`<div class="note">${g.name}：區間內共 ${rows.length} 期（${rows[rows.length-1].d} ～ ${rows[0].d}），最新一期 ${rows[0].p}：<b>${rows[0].n.join("、")}</b>${rows[0].s?" ＋ "+rows[0].s:""}</div>`;
+  html+=section(g.main?g.name+"・"+g.main:g.name,stats(rows,g.pool,g.pick,"n"),g.pick);
+  if(g.spPool)html+=section(g.name+"・"+g.sp,stats(rows,g.spPool,1,"s"),1);
+  $("out").innerHTML=html;
+}
+fetch("data.json?t="+Date.now()).then(r=>r.json()).then(d=>{
+  DATA=d;$("upd").textContent="資料更新時間："+new Date(d.updated).toLocaleString("zh-TW");render();
+}).catch(()=>{$("upd").innerHTML='<div class="err">讀不到 data.json。請先執行 update_data.py 或等 GitHub Actions 跑完第一次。</div>'});
+</script></body></html>
