@@ -34,18 +34,20 @@ button.def{border-style:dashed}
 .draw u{text-decoration:none;color:var(--sub);font-size:.95rem;margin:0 .1rem}
 details{font-size:.86rem;color:var(--sub)}
 .err{background:#fff0f0;border:2px solid var(--acc);padding:.7rem;border-radius:.6rem}
-.zoom input{width:9rem;height:2rem;accent-color:var(--acc)}
+.zoom{padding:.5rem .7rem}
+.zoom button{padding:.25rem .65rem;min-height:2.1rem}
+.zoom input{width:6.5rem;height:2rem;accent-color:var(--acc)}
 .zoom b{min-width:3.2rem;text-align:center}
 .demo{background:#fff4d6;border:2px solid #e0a800;padding:.5rem .7rem;border-radius:.6rem;font-size:.86rem}
 </style></head><body><div class="wrap">
-<h1>🎯 樂透號碼統計</h1>
+<div class="row" style="justify-content:space-between;margin:.2rem 0"><h1 style="margin:0">🎯 樂透號碼統計</h1><button id="rf" class="def" style="white-space:nowrap">🔄 重新整理資料</button></div>
 <div class="note" id="upd">載入中…</div>
-<div class="card zoom"><b style="margin-right:.3rem">縮放</b>
- <div class="row" style="display:inline-flex;margin:0">
+<div class="card zoom"><div class="row" style="margin:0 0 .3rem"><b>縮放</b><button id="z0">還原 100%</button><button id="zd" class="def"></button></div>
+ <div class="row" style="margin:0;flex-wrap:nowrap">
   <button id="zm" aria-label="縮小">－</button>
   <input type="range" id="zr" min="75" max="150" step="5">
   <button id="zp" aria-label="放大">＋</button>
-  <b id="zv"></b><button id="z0">還原 100%</button></div></div>
+  <b id="zv"></b></div></div>
 <div class="row tabs" id="tabs"></div>
 <div class="card"><b>統計區間：</b>
  <div class="row" id="ranges"></div>
@@ -66,15 +68,15 @@ const DESC={comp:"綜合＝連續未出現期數 60% ＋ 區間出現率偏低�
 const LOGIC="每個號碼先算兩個指標：①連續未出現期數 G（越大越「冷」）；②區間出現率 R。把兩者各自轉成 0～1 分數：G 分數＝G ÷ 全部號碼中最大的 G；R 分數＝(最高出現率 − 該號出現率) ÷ (最高 − 最低)，出現越少分數越高。綜合分數＝0.6×G 分數＋0.4×R 分數。選 60:40 是因為『很久沒出』比『區間偏少』更貼近長輩常說的『該開了』的直覺。同分時，先比連續未出現期數，再比出現率。";
 const ls=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};
 let CUR,latestOpen=false,ordMode=ls("ord")||"draw";
-let DATA,game=ls("game")||"lotto649",sort="comp",zoom=+(ls("zoom")||100);
+let DATA,game=ls("game")||"lotto649",sort="comp",defZoom=+(ls("defZoom")||100),zoom=defZoom;
 const defDays=+(ls("defDays")||365);let days=+(ls("days")||defDays);
 const $=id=>document.getElementById(id);
 
 function setZoom(v){zoom=Math.max(75,Math.min(150,v));
   document.documentElement.style.setProperty("--s",zoom/100);
-  $("zv").textContent=zoom+"%";$("zr").value=zoom;ls("zoom",zoom)}
+  $("zv").textContent=zoom+"%";$("zr").value=zoom;$("zd").textContent=zoom===defZoom?`✔ 預設 ${zoom}%`:"設為預設"}
 $("zm").onclick=()=>setZoom(zoom-5);$("zp").onclick=()=>setZoom(zoom+5);
-$("z0").onclick=()=>setZoom(100);$("zr").oninput=e=>setZoom(+e.target.value);setZoom(zoom);
+$("z0").onclick=()=>setZoom(100);$("zd").onclick=()=>{defZoom=zoom;ls("defZoom",zoom);setZoom(zoom)};$("zr").oninput=e=>setZoom(+e.target.value);setZoom(zoom);
 
 function stats(rows,pool,key){
   const N=rows.length,res=[];
@@ -132,9 +134,59 @@ function demo(){
     games[k]=rows.reverse()}
   return{updated:new Date().toISOString(),games,demo:true};
 }
-fetch("data.json?t="+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).catch(()=>demo()).then(d=>{
-  DATA=d;
-  $("upd").innerHTML=d.demo?'<div class="demo">⚠ 目前是<b>模擬的示範資料</b>（讀不到 data.json），號碼不是真的開獎結果。</div>':"資料更新時間："+new Date(d.updated).toLocaleString("zh-TW");
+const API="https://api.taiwanlottery.com/TLCAPIWeB/Lottery/";
+const EP={lotto649:["Lotto649Result",6,1],super638:["SuperLotto638Result",6,1],daily539:["Daily539Result",5,0]};
+async function liveMonth(k,ym){
+  const [name,nm,hasSp]=EP[k],out=[];
+  for(let page=1;;page++){
+    const r=await fetch(`${API}${name}?period&month=${ym}&endMonth=${ym}&pageNum=${page}&pageSize=10`);
+    if(!r.ok)throw new Error(r.status);
+    const c=(await r.json()).content;if(!c)break;
+    (Object.values(c).find(Array.isArray)||[]).forEach(x=>{
+      const s=x.drawNumberSize,o=x.drawNumberAppear||s;
+      out.push({p:x.period,d:x.lotteryDate.slice(0,10),n:s.slice(0,nm),o:o.slice(0,nm),s:hasSp&&s.length>nm?s[nm]:null})});
+    if(page*10>=(c.totalSize||0))break;
+  }
+  return out;
+}
+function monthList(latestYM){ // 從已有資料的最新月份（至少含上個月）抓到本月；完全沒資料就抓 37 個月
+  const now=new Date(),end=now.getFullYear()*12+now.getMonth();
+  let s=latestYM?(+latestYM.slice(0,4))*12+(+latestYM.slice(5,7))-1:end-36;
+  s=Math.max(Math.min(s,end-1),end-36);
+  const out=[];for(let i=s;i<=end;i++)out.push(`${Math.floor(i/12)}-${String(i%12+1).padStart(2,"0")}`);
+  return out;
+}
+async function liveUpdate(){
+  let ok=0,fail=0;
+  for(const k of Object.keys(EP)){
+    const base=DATA.games[k]||[],have=new Map(base.map(r=>[r.p,r]));
+    const months=monthList(base[0]&&base[0].d.slice(0,7));let i=0;
+    const worker=async()=>{while(i<months.length){const ym=months[i++];
+      try{(await liveMonth(k,ym)).forEach(r=>have.set(r.p,r));ok++}catch(e){fail++}}};
+    await Promise.all([worker(),worker(),worker(),worker()]);
+    DATA.games[k]=[...have.values()].sort((a,b)=>b.d.localeCompare(a.d)||b.p-a.p);
+  }
+  return{ok,fail};
+}
+async function doLive(){
+  const btn=$("rf");btn.disabled=true;btn.textContent="🔄 更新中…";
+  $("upd").textContent="正在向台彩取得最新開獎…";
+  const res=await liveUpdate();
+  const total=Object.values(DATA.games).reduce((a,b)=>a+b.length,0);
+  if(!total){DATA=demo();
+    $("upd").innerHTML='<div class="demo">⚠ 目前是<b>模擬的示範資料</b>（讀不到 data.json，也連不上台彩），號碼不是真的開獎結果。</div>';}
+  else if(res.ok&&!res.fail)$("upd").textContent="已即時更新："+new Date().toLocaleString("zh-TW");
+  else if(res.ok)$("upd").textContent="部分連線失敗，資料可能不完整（"+new Date().toLocaleString("zh-TW")+"）";
+  else $("upd").textContent="無法連線台彩，顯示 data.json 內的資料"+(DATA.updated?"（更新於 "+new Date(DATA.updated).toLocaleString("zh-TW")+"）":"");
   render();
-});
+  btn.disabled=false;btn.textContent="🔄 重新整理資料";
+}
+$("rf").onclick=doLive;
+(async()=>{
+  let base=null;
+  try{const r=await fetch("data.json?t="+Date.now());if(!r.ok)throw 0;base=await r.json()}catch(e){}
+  DATA=base||{updated:null,games:{lotto649:[],super638:[],daily539:[]}};
+  if(base)render();
+  await doLive();
+})();
 </script></body></html>
