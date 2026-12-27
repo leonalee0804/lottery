@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""從台彩 API 抓近三年開獎資料，輸出 data.json（每天由 GitHub Actions 自動執行）"""
-import json, sys, time, datetime as dt, urllib.request
+"""台彩開獎資料更新。
+- 第一次（沒有 data.json 或是空的）：抓近 37 個月，多執行緒加速。
+- 之後每次：只抓「本月＋上月」，與既有資料合併（以期別去重），並刪掉超過約三年的舊資料。
+"""
+import json, os, sys, time, datetime as dt, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 BASE = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/"
-PAGE = 10  # 範例用 10，先不假設 API 允許更大
+PAGE = 10
+KEEP_DAYS = 1130  # 約 37 個月
 GAMES = {  # key: (API 名稱, 主區個數, 是否有特別號/第二區)
     "lotto649": ("Lotto649Result", 6, True),
     "super638": ("SuperLotto638Result", 6, True),
@@ -18,44 +23,59 @@ def months_back(n):
     return out
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*", "Accept-Language": "zh-TW,zh;q=0.9",
+        "Origin": "https://www.taiwanlottery.com", "Referer": "https://www.taiwanlottery.com/"})
     last = None
-    for _ in range(3):
+    for _ in range(2):
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.load(r)
         except Exception as e:
-            last = e; time.sleep(2)
-    print("  失敗:", url, last)
+            last = e; time.sleep(1)
+    print("  失敗:", url, last, flush=True)
     return None
 
-result = {"updated": dt.datetime.utcnow().isoformat() + "Z", "games": {}}
+def fetch_month(args):
+    name, nmain, has_sp, ym = args
+    out, page = [], 1
+    while True:
+        j = get(f"{BASE}{name}?period&month={ym}&endMonth={ym}&pageNum={page}&pageSize={PAGE}")
+        if not j or not j.get("content"): return out, j is None
+        c = j["content"]
+        for r in next((v for v in c.values() if isinstance(v, list)), []):
+            nums = r["drawNumberSize"]  # 已排序，最後一個為特別號/第二區
+            out.append({"p": r["period"], "d": r["lotteryDate"][:10], "n": nums[:nmain],
+                        "s": nums[nmain] if has_sp and len(nums) > nmain else None})
+        if page * PAGE >= c.get("totalSize", 0): return out, False
+        page += 1
+
+old = {}
+if os.path.exists("data.json"):
+    try: old = json.load(open("data.json", encoding="utf-8")).get("games", {})
+    except Exception: old = {}
+
+cutoff = (dt.date.today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
+result = {"updated": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"), "games": {}}
 bad = []
 for key, (name, nmain, has_sp) in GAMES.items():
-    draws = {}
-    for ym in months_back(37):
-        page = 1
-        while True:
-            url = f"{BASE}{name}?period&month={ym}&endMonth={ym}&pageNum={page}&pageSize={PAGE}"
-            j = get(url)
-            if not j or not j.get("content"): break
-            c = j["content"]
-            rows = next((v for v in c.values() if isinstance(v, list)), [])
-            for r in rows:
-                nums = r["drawNumberSize"]  # 已排序，最後一個為特別號/第二區
-                draws[r["period"]] = {
-                    "p": r["period"], "d": r["lotteryDate"][:10],
-                    "n": nums[:nmain],
-                    "s": nums[nmain] if has_sp and len(nums) > nmain else None,
-                }
-            if page * PAGE >= c.get("totalSize", 0): break
-            page += 1
-    lst = sorted(draws.values(), key=lambda x: (x["d"], x["p"]), reverse=True)
+    have = {r["p"]: r for r in old.get(key, [])}
+    full = len(have) == 0
+    months = months_back(37 if full else 2)
+    print(f"{key}: {'完整抓取 37 個月' if full else '增量更新 2 個月'}（既有 {len(have)} 期）", flush=True)
+    jobs = [(name, nmain, has_sp, ym) for ym in months]
+    fails = 0
+    with ThreadPoolExecutor(8 if full else 1) as ex:
+        for rows, failed in ex.map(fetch_month, jobs):
+            fails += failed
+            for r in rows: have[r["p"]] = r
+    lst = sorted((r for r in have.values() if r["d"] >= cutoff), key=lambda x: (x["d"], x["p"]), reverse=True)
     result["games"][key] = lst
-    print(f"{key}: {len(lst)} 期", "最新", lst[0]["d"] if lst else "無")
+    print(f"  → {len(lst)} 期，最新 {lst[0]['d'] if lst else '無'}，失敗請求 {fails}", flush=True)
     if not lst: bad.append(key)
 
-if bad:  # 有遊戲抓不到資料就讓 Actions 顯示紅叉，不覆蓋舊的 data.json
+if bad:  # 抓不到資料就紅叉，且不覆蓋舊的 data.json
     print("沒抓到資料的遊戲:", bad); sys.exit(1)
 with open("data.json", "w", encoding="utf-8") as f:
     json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
